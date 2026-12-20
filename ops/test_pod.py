@@ -7,6 +7,9 @@ class Guards(unittest.TestCase):
         image=patch.object(pod,'IMAGE',pod.REPO+'sha256:'+'1'*64)
         image.start()
         self.addCleanup(image.stop)
+        registry=patch.object(pod,'REGISTRY','')
+        registry.start()
+        self.addCleanup(registry.stop)
         self.item=None
         self.rate=.89
         self.lose_timer=False
@@ -107,6 +110,29 @@ class Guards(unittest.TestCase):
         self.locked_create=True
         with self.assertRaisesRegex(pod.Guard,'stop unavailable'):self.do('deploy')
         self.assertEqual(len(self.changes),1)
+    def test_private_registry_binding_and_cleanup(self):
+        with patch.object(pod,'REGISTRY','test_registry'):
+            self.do('deploy')
+        self.assertEqual(self.changes[0]['registry'],'test_registry')
+        self.do('stop')
+        with self.assertRaisesRegex(pod.Guard,'binding differs'):self.do('resume')
+        with patch.object(pod,'REGISTRY','test_registry'):
+            self.do('resume')
+        self.do('stop')
+        self.do('terminate')
+    def test_bad_registry_id_does_not_create(self):
+        with patch.object(pod,'REGISTRY','https://ghcr.io'), self.assertRaisesRegex(pod.Guard,'Invalid'):
+            self.do('deploy')
+        self.assertFalse(self.changes)
+    def test_wrong_reported_registry_requests_stop(self):
+        fake=self.fake
+        def wrong_registry(path,body=None,*,timeout=45):
+            result=fake(path,body,timeout=timeout)
+            if path=='pods/test':return dict(result,registry='unexpected')
+            return result
+        with patch.object(pod,'REGISTRY','test_registry'), patch.object(pod,'api',wrong_registry):
+            with self.assertRaisesRegex(pod.Guard,'Stop requested'):self.do('deploy')
+        self.assertEqual(self.item['status'],'EXITED')
     def test_lifecycle(self):
         self.do('status')
         self.assertFalse(self.changes)
