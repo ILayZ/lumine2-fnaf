@@ -21,7 +21,7 @@ class Guards(unittest.TestCase):
             self.item=dict(body,id='test',dataCenterId=pod.DC,status='RUNNING',cost=pod.Decimal('0.89'))
             if self.lose_timer:self.item['stopAt']=None
         if path.endswith('/action'):
-            self.item['status']={'stop':'STOPPED','start':'RUNNING','terminate':'DELETED'}[body['action']]
+            self.item['status']={'stop':'EXITED','start':'RUNNING','terminate':'DELETED'}[body['action']]
             self.item['stopAt']=body.get('stopAt')
         return self.item
     def do(self,op):pod.operate(op,op+' '+pod.NAME)
@@ -35,7 +35,7 @@ class Guards(unittest.TestCase):
     def test_timer(self):
         self.lose_timer=True
         with self.assertRaises(pod.Guard):self.do('deploy')
-        self.assertEqual(self.item['status'],'STOPPED')
+        self.assertEqual(self.item['status'],'EXITED')
     def test_lifecycle(self):
         self.do('status')
         self.assertFalse(self.changes)
