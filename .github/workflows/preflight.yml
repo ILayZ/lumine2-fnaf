@@ -1,0 +1,68 @@
+name: RunPod read-only preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/preflight.yml']
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check access and placement without exposing account data
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import json, os, sys, urllib.request as http, urllib.error as err
+          from urllib.parse import urlencode
+          from decimal import Decimal
+          key = os.environ.pop("RUNPOD_API_KEY", "").strip()
+          if not key:
+              sys.exit("RUNPOD_API_KEY unavailable to this workflow")
+          class Direct(http.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          client = http.build_opener(Direct)
+          def get(path):
+              req = http.Request("https://api.runpod.io/v2/"+path, headers={"Authorization":"Bearer "+key})
+              with client.open(req, timeout=20) as res:
+                  return json.load(res, parse_float=Decimal)
+          def pods():
+              path = "pods"
+              for _ in range(10):
+                  page = get(path)
+                  if any(p.get("name")=="lumine2-fnaf" for p in page["pods"]):
+                      return "matching Pod exists"
+                  if not page.get("pagination",{}).get("hasNextPage"):
+                      return "no matching Pod"
+                  path = "pods?"+urlencode({"cursor":page["pagination"]["nextCursor"]})
+              return "pagination incomplete"
+          def catalog():
+              page = get("catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1")
+              gpu = next(g for g in page["gpus"] if g["id"]=="NVIDIA GeForce RTX 4090")
+              price = gpu.get("price",{}).get("secure")
+              cost = f"USD {price:.4f}/h" if isinstance(price,(int,Decimal)) and 0<price<100 else "unknown price"
+              stock = next((d.get("availability") for d in gpu.get("dataCenters",[]) if d.get("id")=="EU-RO-1"),None)
+              if stock not in ("LOW","MEDIUM","HIGH","NONE"):
+                  stock = "unconfirmed"
+              return f"4090 Secure catalog {cost}, EU-RO-1 {stock}"
+          failed = False
+          for label, probe in [("Pods",pods),("Catalog",catalog)]:
+              try:
+                  msg = probe()
+              except err.HTTPError as e:
+                  msg = f"HTTP {int(e.code)}"
+                  failed = True
+              except Exception:
+                  msg = "transport or schema error"
+                  failed = True
+              line = label+" - "+msg
+              print(line)
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  print("- "+line,file=out)
+          sys.exit(int(failed))
+          PY
