@@ -42,14 +42,16 @@ jobs:
                   path = "pods?"+urlencode({"cursor":page["pagination"]["nextCursor"]})
               return "pagination incomplete"
           def catalog():
-              page = get("catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1&countryCodes=RO&minCudaVersion=13.0")
-              gpu = next(g for g in page["gpus"] if g["id"]=="NVIDIA GeForce RTX 4090")
+              page = get("catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1&countryCodes=RO&minCudaVersion=13.0&minVcpuCountPerGpu=6&minRamPerGpu=32")
+              gpu = next((g for g in page["gpus"] if g["id"]=="NVIDIA GeForce RTX 4090"), None)
+              if gpu is None:
+                  return "No matching 4090 offer"
               price = gpu.get("price",{}).get("secure")
               cost = f"USD {price:.4f}/h" if isinstance(price,(int,Decimal)) and 0<price<100 else "unknown price"
               stock = next((d.get("availability") for d in gpu.get("dataCenters",[]) if d.get("id")=="EU-RO-1"),None)
               if stock not in ("LOW","MEDIUM","HIGH","NONE"):
                   stock = "unconfirmed"
-              return f"4090 Secure CUDA 13+ RO catalog {cost}, EU-RO-1 {stock}"
+              return f"4090 Secure CUDA 13+ 6vCPU/32GB RO catalog {cost}, EU-RO-1 {stock}"
           failed = False
           for label, probe in [("Pods",pods),("Catalog",catalog)]:
               try:
