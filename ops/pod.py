@@ -1,0 +1,81 @@
+"""Owner-dispatched RunPod v2 operations. Never log response bodies or account identifiers."""
+import json, os, re, sys, urllib.error, urllib.request, urllib.parse
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal
+NAME='lumine2-fnaf'
+GPU='NVIDIA GeForce RTX 4090'
+DC='EU-RO-1'
+IMAGE='runpod/pytorch:1.0.7-cu1300-torch291-ubuntu2404-cluster'
+CAP=Decimal('0.89')
+class Guard(Exception):pass
+def require(flag,reason):
+    if not flag:raise Guard(reason)
+class Direct(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args):return None
+def api(path,body=None):
+    key=os.environ['RUNPOD_API_KEY'].strip()
+    require(key,'Missing RunPod secret')
+    req=urllib.request.Request('https://api.runpod.io/v2/'+path,
+        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},
+        data=None if body is None else json.dumps(body).encode())
+    with urllib.request.build_opener(Direct).open(req,timeout=45) as response:
+        return json.loads(response.read() or b'{}',parse_float=Decimal)
+def find():
+    path='pods'; found=[]
+    for _ in range(20):
+        page=api(path)
+        found.extend(p for p in page['pods'] if p['name']==NAME)
+        if not page['pagination']['hasNextPage']:
+            require(len(found)<=1,'Ambiguous Pod name')
+            return found[0] if found else None
+        path='pods?'+urllib.parse.urlencode({'cursor':page['pagination']['nextCursor']})
+    raise Guard('Incomplete inventory')
+def catalog():
+    page=api('catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1&countryCodes=RO&minCudaVersion=13.0&minVcpuCountPerGpu=6&minRamPerGpu=32')
+    gpu=next((x for x in page['gpus'] if x['id']==GPU),None)
+    require(gpu and gpu['secure'],'GPU unavailable')
+    require(0<gpu['price']['secure']<=CAP,'Unknown or excessive catalog price')
+    require(any(d['id']==DC and d['availability'] in ('HIGH','MEDIUM','LOW') for d in gpu['dataCenters']),'No matching stock')
+def matches(p):
+    return p['name']==NAME and p['cloud']=='SECURE' and p['dataCenterId']==DC and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['image']==IMAGE and p['ports']==['22/tcp']
+def path(p):
+    require(re.fullmatch('[a-zA-Z0-9_-]+',p['id']),'Invalid pod identifier')
+    return 'pods/'+p['id']
+def operate(op,confirm):
+    require(op in ['deploy','resume','status','stop','terminate'],'Unknown operation')
+    require(confirm==op+' '+NAME,'Confirmation mismatch')
+    p=find()
+    if op=='status':
+        print('Absent' if not p else 'Running' if p['status']=='RUNNING' else 'Stopped' if p['status']=='STOPPED' else 'Other state')
+        if p: print('Matches expected profile:',matches(p),'Timer present:',bool(p.get('stopAt')))
+        return
+    if op=='deploy':require(p is None,'Pod already exists')
+    else:require(p and matches(p),'Expected Pod missing or profile mismatch')
+    if op in ['terminate','resume']:require(p['status']=='STOPPED','Requires a stopped Pod')
+    if op in ['stop','terminate']:
+        api(path(p)+'/action',{'action':op})
+        print('Request accepted. Verify state in console.')
+        return
+    catalog()
+    until=(datetime.now(timezone.utc)+timedelta(minutes=118)).replace(microsecond=0)
+    stamp=until.isoformat().replace('+00:00','Z')
+    if op=='deploy':
+        p=api('pods',dict(name=NAME,image=IMAGE,cloud='SECURE',dataCenterIds=[DC],
+          gpu=dict(id=GPU,count=1,minCudaVersion='13.0',minVcpuCountPerGpu=6,minRamPerGpu=32),
+          disk=30,mounts=dict(persistent=dict(size=80,path='/workspace')),
+          ports=['22/tcp'],startSsh=True,startJupyter=False,stopAt=stamp))
+    else:api(path(p)+'/action',dict(action='start',stopAt=stamp))
+    route=path(p)
+    try:
+        actual=api(route)
+        end=datetime.fromisoformat(actual['stopAt'].replace('Z','+00:00'))
+        require(matches(actual) and 0<actual['cost']<=CAP and datetime.now(timezone.utc)<end<=until,'Post-check failed')
+    except Exception:
+        api(route+'/action',{'action':'stop'})
+        raise Guard('Could not verify price, timer or placement. Stop requested. Check console.')
+    print('Placement, reported rate and timer verified.')
+if __name__=='__main__':
+    try:operate(os.environ['OP'],os.environ['CONFIRM'])
+    except Guard as e:sys.exit(str(e))
+    except urllib.error.HTTPError as e:sys.exit('RunPod HTTP '+str(e.code)+'. Check console before retrying.')
+    except Exception:sys.exit('RunPod response or transport error. Check console immediately before retrying.')
