@@ -1,0 +1,4 @@
+**
+!ops/
+ops/*
+!ops/entrypoint.sh
