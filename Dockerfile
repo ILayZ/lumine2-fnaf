@@ -14,7 +14,7 @@ RUN pin=5c02a7786ae020e8b7accbd8303d0adf32a446bd && git init && \
     git fetch --depth=1 https://github.com/LumineResearch/Lumine2.git "$pin" && \
     git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$pin" && rm -rf .git
 WORKDIR /opt/Lumine2/server
-RUN uv venv --python 3.13 && uv pip install setuptools wheel packaging ninja && \
+RUN uv venv --python 3.13 "$VIRTUAL_ENV" && test -x "$VIRTUAL_ENV/bin/python" && uv pip install setuptools wheel packaging ninja && \
     uv pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cu130
 RUN python -c 'import tomllib; print(*[d for d in tomllib.load(open("pyproject.toml","rb"))["project"]["dependencies"] if not d.startswith(("flash-attn==","causal-conv1d=="))],sep="\n")' >/tmp/deps && \
     uv pip install -r /tmp/deps && uv pip install --no-build-isolation --no-deps -e . && \
