@@ -36,7 +36,8 @@ python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 &
 pid=$!
 for _ in {1..180}; do
     kill -0 "$pid"
-    if curl -fs --max-time 3 http://127.0.0.1:8000/health | python -c 'import json,sys; h=json.load(sys.stdin);sys.exit(h.get("status")!="ok" or h.get("engine")!="sash")' 2>/dev/null; then
+    if timeout 5 python /opt/probe.py 2>/dev/null; then
+        python /opt/probe.py --smoke
         echo 'SASH ready'
         wait "$pid"
         exit $?

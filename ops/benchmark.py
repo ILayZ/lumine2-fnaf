@@ -5,7 +5,7 @@ url='http://127.0.0.1:8000'
 def request(path,obj=None):
     data=None if obj is None else json.dumps(obj).encode()
     req=urllib.request.Request(url+path,data=data,headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req,timeout=120) as resp:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=120) as resp:
         return resp.read()
 def main():
     pic=Path(sys.argv[1]).read_bytes()

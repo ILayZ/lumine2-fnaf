@@ -4,6 +4,9 @@ import pod
 
 class Guards(unittest.TestCase):
     def setUp(self):
+        image=patch.object(pod,'IMAGE',pod.REPO+'sha256:'+'1'*64)
+        image.start()
+        self.addCleanup(image.stop)
         self.item=None
         self.rate=.89
         self.lose_timer=False
@@ -29,6 +32,17 @@ class Guards(unittest.TestCase):
             return dict(self.item,status='PROVISIONING',dataCenterId=None)
         return self.item
     def do(self,op):pod.operate(op,op+' '+pod.NAME)
+    def test_missing_pin(self):
+        for suffix in ('', 'latest', 'sha256:abc'):
+            with patch.object(pod,'IMAGE',pod.REPO+suffix),self.assertRaises(pod.Guard):
+                self.do('deploy')
+        self.assertFalse(self.changes)
+    def test_rotated_pin(self):
+        self.do('deploy')
+        with patch.object(pod,'IMAGE',pod.REPO+'sha256:'+'2'*64):
+            self.do('stop')
+            with self.assertRaises(pod.Guard):self.do('resume')
+            self.do('terminate')
     def test_confirm(self):
         with self.assertRaises(pod.Guard):pod.operate('deploy','')
         self.assertFalse(self.changes)

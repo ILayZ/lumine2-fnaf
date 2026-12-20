@@ -20,5 +20,7 @@ RUN python -c 'import tomllib; print(*[d for d in tomllib.load(open("pyproject.t
     uv pip install -r /tmp/deps && uv pip install --no-build-isolation --no-deps -e . && \
     python -c 'import torch, torchvision; assert torch.version.cuda=="13.0"' && \
     python -m sash.check_install --imports-only
+COPY ops/benchmark.py ops/probe.py /opt/
+RUN test -s sash/assets/default_prompt.txt && python -m compileall -q /opt/probe.py /opt/benchmark.py
 COPY ops/entrypoint.sh /opt/entrypoint.sh
 ENTRYPOINT ["/usr/bin/tini","-g","--","bash","/opt/entrypoint.sh"]

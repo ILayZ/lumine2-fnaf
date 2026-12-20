@@ -5,7 +5,9 @@ from decimal import Decimal
 NAME='lumine2-fnaf'
 GPU='NVIDIA GeForce RTX 4090'
 DC='EU-RO-1'
-IMAGE='runpod/pytorch:1.0.7-cu1300-torch291-ubuntu2404-cluster'
+REPO='ghcr.io/ilayz/lumine2-fnaf@'
+IMAGE=REPO+os.getenv('IMAGE_DIGEST','')
+LEGACY='runpod/pytorch:1.0.7-cu1300-torch291-ubuntu2404-cluster'
 CAP=Decimal('0.89')
 class Guard(Exception):pass
 def require(flag,reason):
@@ -38,11 +40,18 @@ def catalog():
     require(any(d['id']==DC and d['availability'] in ('HIGH','MEDIUM','LOW') for d in gpu['dataCenters']),'No matching stock')
 ACTIVE = {'RUNNING', 'PROVISIONING', 'STARTING'}
 
-def matches(p, pending=False):
+def pinned(image):
+    return bool(re.fullmatch(re.escape(REPO)+r'sha256:[a-f0-9]{64}', image))
+
+def matches(p, pending=False, cleanup=False):
+    image=p.get('image','')
+    if cleanup:
+        if image!=LEGACY and not pinned(image):return False
+    elif image!=IMAGE or not pinned(image):return False
     placement = p.get('dataCenterId')
     if placement != DC and not (pending and placement is None and p['status'] in {'PROVISIONING','STARTING'}):
         return False
-    return p['name']==NAME and p['cloud']=='SECURE' and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['image']==IMAGE and p['ports']==['22/tcp']
+    return p['name']==NAME and p['cloud']=='SECURE' and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['ports']==['22/tcp']
 def path(p):
     require(re.fullmatch('[a-zA-Z0-9_-]+',p['id']),'Invalid pod identifier')
     return 'pods/'+p['id']
@@ -74,6 +83,8 @@ def verify(route, until):
 def operate(op,confirm):
     require(op in ['deploy','resume','status','stop','terminate'],'Unknown operation')
     require(confirm==op+' '+NAME,'Confirmation mismatch')
+    if op in ('deploy','resume'):
+        require(pinned(IMAGE),'Set LUMINE2_IMAGE_DIGEST to a published sha256 digest')
     p=find()
     if op=='status':
         print('Absent' if not p else 'Running' if p['status']=='RUNNING' else 'Stopped' if p['status']=='EXITED' else 'Other state')
@@ -81,7 +92,7 @@ def operate(op,confirm):
         return
     if op=='deploy':require(p is None,'Pod already exists')
     else:
-        require(p and matches(p, pending=op=='stop'),'Expected Pod missing or profile mismatch')
+        require(p and matches(p, pending=op=='stop', cleanup=op in ('stop','terminate')),'Expected Pod missing or profile mismatch')
         if op=='stop':
             require(p['status'] in ACTIVE, 'Stop requires RUNNING, PROVISIONING or STARTING')
         action='start' if op=='resume' else op

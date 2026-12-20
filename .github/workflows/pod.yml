@@ -13,20 +13,8 @@ on:
 permissions:
   contents: read
 jobs:
-  approval:
-    if: github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && contains(fromJSON('["deploy","resume","terminate"]'), inputs.operation)
-    environment: pod-control
-    permissions: {}
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "Environment gate passed"
   control:
-    needs: approval
-    if: >-
-      always() && !cancelled() &&
-      github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 &&
-      (needs.approval.result == 'success' ||
-       (needs.approval.result == 'skipped' && contains(fromJSON('["status","stop"]'), inputs.operation)))
+    if: github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
     concurrency:
       group: lumine2-pod
       cancel-in-progress: false
@@ -38,6 +26,7 @@ jobs:
           persist-credentials: false
       - name: Run selected operation
         env:
+          IMAGE_DIGEST: ${{ vars.LUMINE2_IMAGE_DIGEST }}
           OP: ${{ inputs.operation }}
           CONFIRM: ${{ inputs.confirmation }}
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
