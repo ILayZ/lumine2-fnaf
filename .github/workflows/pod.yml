@@ -4,10 +4,10 @@ on:
     inputs:
       operation:
         type: choice
-        options: [status, deploy, resume, stop, terminate]
+        options: [status, deploy, resume, stop, terminate, retest]
         required: true
       confirmation:
-        description: 'Type the lowercase operation followed by a space and lumine2-fnaf. Terminate deletes the volume.'
+        description: 'Use operation + space + lumine2-fnaf (retest: retest lumine2-fnaf-retest). Terminate deletes the volume.'
         required: true
         type: string
 permissions:

@@ -120,4 +120,87 @@ class Guards(unittest.TestCase):
         self.do('stop')
         self.do('terminate')
         self.assertEqual(self.item['status'],'TERMINATED')
+class Retest(unittest.TestCase):
+    def setUp(self):
+        helper=Guards('test_lifecycle')
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        self.helper=helper
+        self.pin=patch.object(pod,'IMAGE',pod.RETEST_IMAGE)
+        self.pin.start()
+        self.addCleanup(self.pin.stop)
+        self.old=dict(name=pod.NAME,status='EXITED')
+        base=helper.fake
+        def call(path,body=None,*,timeout=45):
+            if path=='pods' and body is None:
+                items=[self.old]+([helper.item] if helper.item else [])
+                return dict(pods=items,pagination=dict(hasNextPage=False))
+            return base(path,body,timeout=timeout)
+        api=patch.object(pod,'api',call)
+        api.start()
+        self.addCleanup(api.stop)
+
+    def launch(self,confirm='retest lumine2-fnaf-retest'):
+        pod.operate('retest',confirm)
+
+    def test_create_is_bounded_and_disposable(self):
+        self.launch()
+        spec,=self.helper.changes
+        self.assertEqual(self.old['status'],'EXITED')
+        self.assertEqual(spec['name'],pod.RETEST_NAME)
+        self.assertEqual(spec['image'],pod.RETEST_IMAGE)
+        self.assertEqual(spec['dataCenterIds'],[pod.DC])
+        self.assertEqual(spec['ports'],['22/tcp'])
+        self.assertEqual(spec['gpu']['count'],1)
+        self.assertEqual(spec['disk'],50)
+        self.assertNotIn('mounts',spec)
+        self.assertIn(pod.RETEST_SCRIPT_SHA,spec['cmd'][0])
+        end=pod.datetime.fromisoformat(spec['stopAt'].replace('Z','+00:00'))
+        minutes=(end-pod.datetime.now(pod.timezone.utc)).total_seconds()/60
+        self.assertGreater(minutes,39)
+        self.assertLessEqual(minutes,40)
+
+    def test_running_original_blocks_creation(self):
+        self.old['status']='RUNNING'
+        with self.assertRaisesRegex(pod.Guard,'Original pod must be stopped'):
+            self.launch()
+        self.assertFalse(self.helper.changes)
+
+    def test_existing_retry_blocks_duplicate(self):
+        self.launch()
+        with self.assertRaisesRegex(pod.Guard,'Retry pod already exists'):
+            self.launch()
+        self.assertEqual(len(self.helper.changes),1)
+
+    def test_digest_and_confirmation_are_exact(self):
+        with patch.object(pod,'IMAGE',pod.REPO+'sha256:'+'1'*64):
+            with self.assertRaisesRegex(pod.Guard,'does not match'):
+                self.launch()
+        with self.assertRaisesRegex(pod.Guard,'Confirmation mismatch'):
+            self.launch('retest lumine2-fnaf')
+        self.assertFalse(self.helper.changes)
+
+    def test_missing_timer_stops_only_new_pod(self):
+        self.helper.lose_timer=True
+        with self.assertRaisesRegex(pod.Guard,'Stop requested'):
+            self.launch()
+        self.assertEqual(self.helper.changes[-1],{'action':'stop'})
+        self.assertEqual(self.helper.item['status'],'EXITED')
+        self.assertEqual(self.old,dict(name=pod.NAME,status='EXITED'))
+
+    def test_rejects_nonmatching_override_or_storage(self):
+        spec=dict(entrypoint=pod.RETEST_ENTRYPOINT,cmd=pod.RETEST_CMD,disk=50,mounts={})
+        self.assertTrue(pod.verified_retest_config(spec))
+        for change in (dict(cmd=['something else']),dict(disk=80),
+                       dict(mounts={'persistent':{'size':10}})):
+            self.assertFalse(pod.verified_retest_config(dict(spec,**change)))
+
+    def test_lost_create_never_repeats(self):
+        self.helper.lost_create=True
+        with self.assertRaisesRegex(pod.Guard,'matching Pod'):
+            self.launch()
+        self.assertEqual(len(self.helper.changes),2)
+        self.assertEqual(self.helper.changes[-1],{'action':'stop'})
+        self.assertEqual(self.old['status'],'EXITED')
+
 if __name__=='__main__':unittest.main()
