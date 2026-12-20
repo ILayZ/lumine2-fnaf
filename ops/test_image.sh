@@ -43,11 +43,12 @@ cid=
 start
 connect yes 'test -s /workspace/logs/sash.log'
 for _ in {1..15}; do
-    if docker logs "$cid" 2>&1 | grep -q 'SASH exited (status [1-9]'; then
+    if docker exec "$cid" grep -q 'SASH exited (status [1-9]' /workspace/logs/sash.log; then
         connect yes true
         exit 0
     fi
     sleep 1
 done
 docker logs "$cid"
+docker exec "$cid" tail -n 40 /workspace/logs/sash.log || true
 exit 1
