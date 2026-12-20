@@ -7,7 +7,8 @@ mkdir -p /run/sshd
 printf '%s\n' "${PUBLIC_KEY:?RunPod SSH key required}" > /root/.ssh/authorized_keys
 unset PUBLIC_KEY
 ssh-keygen -lf /root/.ssh/authorized_keys >/dev/null
-host_dir=/workspace/.ssh-host
+# RunPod's workspace can ignore chmod. Never read or copy a legacy volume-backed key.
+host_dir=/run/lumine2-ssh-host
 install -d -m 700 "$host_dir"
 host_key="$host_dir/ssh_host_ed25519_key"
 if [[ ! -e "$host_key" ]]; then
@@ -19,9 +20,12 @@ if [[ ! -e "$host_key" ]]; then
     trap - EXIT
 fi
 chmod 600 "$host_key"
-ssh-keygen -y -f "$host_key" >/dev/null
+# Fail closed on non-private storage and expose only a public fingerprint.
+[[ $(stat -c '%u:%a' -- "$host_key") == 0:600 ]]
+printf 'SSH host key fingerprint: ' >&2
+ssh-keygen -lf "$host_key" >&2
 cat >/run/sshd_config <<'CONF'
-HostKey /workspace/.ssh-host/ssh_host_ed25519_key
+HostKey /run/lumine2-ssh-host/ssh_host_ed25519_key
 PermitRootLogin prohibit-password
 AuthenticationMethods publickey
 PasswordAuthentication no
@@ -42,10 +46,11 @@ if [[ ${1:-} == ssh-test ]]; then wait "$ssh_pid"; exit; fi
 # In this worker, errexit handles preparation failures and EXIT cleans up SASH.
 (
     pid=
+    exec 3>&2
     on_exit() {
         local status=$?
         if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
-        printf 'SASH exited (status %s); SSH remains available for diagnostics.\n' "$status" >&2
+        printf 'SASH exited (status %s); SSH remains available for diagnostics.\n' "$status" | tee /dev/fd/3 >&2
     }
     trap on_exit EXIT
     cd /workspace
@@ -68,7 +73,7 @@ if [[ ${1:-} == ssh-test ]]; then wait "$ssh_pid"; exit; fi
         kill -0 "$pid"
         if timeout 5 python /opt/probe.py 2>/dev/null; then
             timeout --kill-after=5 620 python /opt/probe.py --smoke
-            echo 'SASH ready'
+            printf 'SASH ready: loopback health, synthetic inference, and reset passed\n' | tee /dev/fd/3
             wait "$pid"
             exit $?
         fi
