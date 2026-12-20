@@ -14,6 +14,20 @@ Use a restricted RUNPOD_API_KEY secret. Register a dedicated SSH public key on R
 
 Deploy requests one Secure Cloud RTX 4090, EU-RO-1, CUDA host compatibility 13+, SSH only, 30 GB temporary disk and 80 GB persistent volume. The GPU catalog rate must be at most USD 0.89/h. At that rate 118 minutes is about USD 1.75 for compute alone. Disk and volume are extra; stopped volumes still incur charges. This is a precheck, not an atomic price lock or spending guarantee. The script asks RunPod to stop after 118 minutes on every deploy/resume to allow for stop latency. When placement is still pending, the workflow retries a missing data center six times at five-second intervals. A failed post-check with a known Pod ID requests a stop unless the API indicates stop is unavailable. A lost create response triggers a bounded lookup for the unique marker on that specific request. The workflow never retries the create or stops a pod by name alone. Resume and terminate require EXITED; a locked pod must be handled in the console. If the ID is unknown, the runner dies or any checks fail, inspect the console immediately. A stopped Pod still accrues storage charges. Terminate permanently removes the Pod and volume and requires a separate confirmation on a stopped Pod. Stop or terminate manually in RunPod if the profile or name no longer matches.
 
+## One-time guarded RTX 4090 retest
+
+Use **RunPod manual controls** on `main` with operation `retest` and confirmation
+`retest lumine2-fnaf-retest`. It refuses to run while the original Pod is active or
+a retry already exists. It creates one new Secure Cloud RTX 4090 in EU-RO-1 at a
+maximum catalog compute rate of USD 0.89/hr, with a 40-minute provider-side stop
+in the create request, 50 GB disposable disk, no persistent volume, and only
+22/TCP. The original, stopped Pod and its disk are never modified.
+The exact existing image is reused. The private Pod starts with a checksum-pinned
+script from the reviewed startup fix; it does not publish an image or require
+another API key. RunPod Container logs report readiness after loopback health,
+synthetic inference, and reset. The image plus override is not the rebuilt image.
+If readback fails, check RunPod for the exact retry Pod before any repeat launch.
+
 ## Server
 
 The image installs SASH under /opt with portable attention for SM89. Each boot starts key-only SSH using RunPod PUBLIC_KEY, checks the RTX 4090 and toolkit, tests GPU kernels and synchronizes the upstream LumineResearch/Lumine2-EN weights under /workspace/models. The [model revision](https://huggingface.co/LumineResearch/Lumine2-EN/tree/6bad6ea536dd9464fdc27b0953f494fe3b519bbb) is pinned, logged, cached in a revision-specific directory, and requires network access to fill the cache. The default MAX_LEN is 32768 to leave VRAM headroom. The server binds to loopback. Check /workspace/logs/sash.log for SASH ready after a synthetic inference and reset. The cold smoke request allows up to 600 seconds. The GPU path requires a separate paid validation. If startup or SASH fails, SSH stays available to read the log; check billing and stop manually rather than waiting. The native stop timer still applies. The SASH idle reset clears the inference session, not the pod or billing.
