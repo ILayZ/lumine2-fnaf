@@ -1,0 +1,6 @@
+**
+!ops/
+ops/*
+!ops/entrypoint.sh
+!ops/benchmark.py
+!ops/probe.py
