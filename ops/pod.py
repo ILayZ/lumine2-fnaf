@@ -46,12 +46,12 @@ def operate(op,confirm):
     require(confirm==op+' '+NAME,'Confirmation mismatch')
     p=find()
     if op=='status':
-        print('Absent' if not p else 'Running' if p['status']=='RUNNING' else 'Stopped' if p['status']=='STOPPED' else 'Other state')
+        print('Absent' if not p else 'Running' if p['status']=='RUNNING' else 'Stopped' if p['status']=='EXITED' else 'Other state')
         if p: print('Matches expected profile:',matches(p),'Timer present:',bool(p.get('stopAt')))
         return
     if op=='deploy':require(p is None,'Pod already exists')
     else:require(p and matches(p),'Expected Pod missing or profile mismatch')
-    if op in ['terminate','resume']:require(p['status']=='STOPPED','Requires a stopped Pod')
+    if op in ['terminate','resume']:require(p['status']=='EXITED','Requires a stopped Pod')
     if op in ['stop','terminate']:
         api(path(p)+'/action',{'action':op})
         print('Request accepted. Verify state in console.')
