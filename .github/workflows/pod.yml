@@ -12,12 +12,24 @@ on:
         type: string
 permissions:
   contents: read
-concurrency:
-  group: lumine2-pod
-  cancel-in-progress: false
 jobs:
+  approval:
+    if: github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 && contains(fromJSON('["deploy","resume","terminate"]'), inputs.operation)
+    environment: pod-control
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Environment gate passed"
   control:
-    if: github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
+    needs: approval
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1 &&
+      (needs.approval.result == 'success' ||
+       (needs.approval.result == 'skipped' && contains(fromJSON('["status","stop"]'), inputs.operation)))
+    concurrency:
+      group: lumine2-pod
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

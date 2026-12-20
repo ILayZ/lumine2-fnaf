@@ -18,11 +18,15 @@ class Guards(unittest.TestCase):
         if path=='pods' and body is None:
             return dict(pods=[self.item] if self.item else [],pagination=dict(hasNextPage=False))
         if path=='pods':
-            self.item=dict(body,id='test',dataCenterId=pod.DC,status='RUNNING',cost=pod.Decimal('0.89'))
+            self.item=dict(body,id='test',dataCenterId=pod.DC,status='RUNNING',actions=['stop','restart','terminate'],cost=pod.Decimal('0.89'))
             if self.lose_timer:self.item['stopAt']=None
         if path.endswith('/action'):
-            self.item['status']={'stop':'EXITED','start':'RUNNING','terminate':'DELETED'}[body['action']]
+            self.item['status']={'stop':'EXITED','start':'RUNNING','terminate':'TERMINATED'}[body['action']]
+            self.item['actions']={'stop':['start','terminate'],'start':['stop','restart','terminate'],'terminate':[]}[body['action']]
             self.item['stopAt']=body.get('stopAt')
+        if path=='pods/test' and getattr(self,'pending',0):
+            self.pending-=1
+            return dict(self.item,status='PROVISIONING',dataCenterId=None)
         return self.item
     def do(self,op):pod.operate(op,op+' '+pod.NAME)
     def test_confirm(self):
@@ -36,6 +40,39 @@ class Guards(unittest.TestCase):
         self.lose_timer=True
         with self.assertRaises(pod.Guard):self.do('deploy')
         self.assertEqual(self.item['status'],'EXITED')
+    @patch('pod.time.sleep')
+    def test_delayed_placement(self,sleep):
+        self.pending=6
+        self.do('deploy')
+        self.assertEqual(sleep.call_count,6)
+        self.assertEqual(len(self.changes),1)
+        self.do('stop')
+        self.pending=1
+        self.do('resume')
+        self.assertEqual(sleep.call_count,7)
+        self.assertEqual(len(self.changes),3)
+    @patch('pod.time.sleep')
+    def test_placement_timeout(self,sleep):
+        self.pending=7
+        with self.assertRaisesRegex(pod.Guard,'Stop requested'):self.do('deploy')
+        self.assertEqual(sleep.call_count,6)
+        self.assertEqual(self.changes[-1],{'action':'stop'})
+    def test_explicit_stop_guards(self):
+        self.do('deploy')
+        self.item.update(status='STARTING',dataCenterId=None,actions=[])
+        with self.assertRaisesRegex(pod.Guard,'unavailable'):self.do('stop')
+        self.item['actions']=['stop']
+        self.do('stop')
+        self.item['dataCenterId']=pod.DC
+        with self.assertRaisesRegex(pod.Guard,'Stop requires'):self.do('stop')
+        self.assertEqual(len(self.changes),2)
+    @patch('pod.time.sleep')
+    def test_unsafe_placement_no_wait(self,sleep):
+        self.pending=3
+        self.lose_timer=True
+        with self.assertRaises(pod.Guard):self.do('deploy')
+        sleep.assert_not_called()
+        self.assertEqual(self.changes[-1],{'action':'stop'})
     def test_lifecycle(self):
         self.do('status')
         self.assertFalse(self.changes)
@@ -48,5 +85,5 @@ class Guards(unittest.TestCase):
         self.assertTrue(self.item['stopAt'])
         self.do('stop')
         self.do('terminate')
-        self.assertEqual(self.item['status'],'DELETED')
+        self.assertEqual(self.item['status'],'TERMINATED')
 if __name__=='__main__':unittest.main()

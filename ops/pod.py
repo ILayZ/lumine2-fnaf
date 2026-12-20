@@ -1,5 +1,5 @@
 """Owner-dispatched RunPod v2 operations. Never log response bodies or account identifiers."""
-import json, os, re, sys, urllib.error, urllib.request, urllib.parse
+import json, os, re, sys, time, urllib.error, urllib.request, urllib.parse
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 NAME='lumine2-fnaf'
@@ -36,11 +36,41 @@ def catalog():
     require(gpu and gpu['secure'],'GPU unavailable')
     require(0<gpu['price']['secure']<=CAP,'Unknown or excessive catalog price')
     require(any(d['id']==DC and d['availability'] in ('HIGH','MEDIUM','LOW') for d in gpu['dataCenters']),'No matching stock')
-def matches(p):
-    return p['name']==NAME and p['cloud']=='SECURE' and p['dataCenterId']==DC and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['image']==IMAGE and p['ports']==['22/tcp']
+ACTIVE = {'RUNNING', 'PROVISIONING', 'STARTING'}
+
+def matches(p, pending=False):
+    placement = p.get('dataCenterId')
+    if placement != DC and not (pending and placement is None and p['status'] in {'PROVISIONING','STARTING'}):
+        return False
+    return p['name']==NAME and p['cloud']=='SECURE' and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['image']==IMAGE and p['ports']==['22/tcp']
 def path(p):
     require(re.fullmatch('[a-zA-Z0-9_-]+',p['id']),'Invalid pod identifier')
     return 'pods/'+p['id']
+def verify(route, until):
+    # Retry only missing placement. Never repeat a billable request.
+    actual = None
+    try:
+        for attempt in range(7):
+            actual = api(route)
+            require(actual['status'] in ACTIVE, 'Inactive Pod')
+            require(matches(actual, pending=True), 'Unexpected Pod profile')
+            require(0 < actual['cost'] <= CAP, 'Unexpected price')
+            end = datetime.fromisoformat(actual['stopAt'].replace('Z','+00:00'))
+            require(datetime.now(timezone.utc) < end <= until, 'Invalid deadline')
+            if actual.get('dataCenterId') == DC:
+                return
+            require(attempt < 6, 'Placement timed out')
+            time.sleep(5)
+    except Exception:
+        if isinstance(actual, dict) and (actual.get('status') in ('EXITED','ERROR','TERMINATED')
+                                         or 'stop' not in actual.get('actions', ['stop'])):
+            raise Guard('Verification failed and stop unavailable. Check console immediately.') from None
+        try:
+            api(route+'/action', {'action':'stop'})
+        except Exception:
+            raise Guard('Stop unconfirmed. Check console immediately.') from None
+        raise Guard('Verification failed. Stop requested. Check console.') from None
+
 def operate(op,confirm):
     require(op in ['deploy','resume','status','stop','terminate'],'Unknown operation')
     require(confirm==op+' '+NAME,'Confirmation mismatch')
@@ -50,7 +80,12 @@ def operate(op,confirm):
         if p: print('Matches expected profile:',matches(p),'Timer present:',bool(p.get('stopAt')))
         return
     if op=='deploy':require(p is None,'Pod already exists')
-    else:require(p and matches(p),'Expected Pod missing or profile mismatch')
+    else:
+        require(p and matches(p, pending=op=='stop'),'Expected Pod missing or profile mismatch')
+        if op=='stop':
+            require(p['status'] in ACTIVE, 'Stop requires RUNNING, PROVISIONING or STARTING')
+        action='start' if op=='resume' else op
+        require(action in p['actions'], 'Transition unavailable in current Pod state')
     if op in ['terminate','resume']:require(p['status']=='EXITED','Requires a stopped Pod')
     if op in ['stop','terminate']:
         api(path(p)+'/action',{'action':op})
@@ -65,14 +100,7 @@ def operate(op,confirm):
           disk=30,mounts=dict(persistent=dict(size=80,path='/workspace')),
           ports=['22/tcp'],startSsh=True,startJupyter=False,stopAt=stamp))
     else:api(path(p)+'/action',dict(action='start',stopAt=stamp))
-    route=path(p)
-    try:
-        actual=api(route)
-        end=datetime.fromisoformat(actual['stopAt'].replace('Z','+00:00'))
-        require(matches(actual) and 0<actual['cost']<=CAP and datetime.now(timezone.utc)<end<=until,'Post-check failed')
-    except Exception:
-        api(route+'/action',{'action':'stop'})
-        raise Guard('Could not verify price, timer or placement. Stop requested. Check console.')
+    verify(path(p),until)
     print('Placement, reported rate and timer verified.')
 if __name__=='__main__':
     try:operate(os.environ['OP'],os.environ['CONFIRM'])

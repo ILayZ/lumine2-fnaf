@@ -6,12 +6,21 @@ mkdir -p logs cache models
 pin=5c02a7786ae020e8b7accbd8303d0adf32a446bd
 export CUDA_HOME=/usr/local/cuda CUDA_VISIBLE_DEVICES=0 TORCH_CUDA_ARCH_LIST=8.9
 export ATTENTION_BACKEND=portable SM89_FP16_ACCUM=0 SM89_ROWWISE_FAST_ACCUM=1
-export KV_CACHE_DTYPE=fp8 TP_SIZE=1 MAX_LEN=131072 MAX_JOBS=4 PYTHONUNBUFFERED=1
+export KV_CACHE_DTYPE=fp8 TP_SIZE=1 MAX_LEN="${MAX_LEN:-131072}" MAX_JOBS=4 PYTHONUNBUFFERED=1
 export TRITON_CACHE_DIR=/workspace/cache/triton TORCH_EXTENSIONS_DIR=/workspace/cache/torch
 export MODEL_PATH=/workspace/models/Lumine2-EN HF_HOME=/workspace/cache/hf
 export UV_INSTALL_DIR=/workspace/tools UV_PYTHON_INSTALL_DIR=/workspace/python
 export PATH="/workspace/tools:$CUDA_HOME/bin:$PATH"
 unset RUNPOD_API_KEY
+healthy() {
+    curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8000/health 2>/dev/null |
+        python3 -c 'import json,sys; h=json.load(sys.stdin);sys.exit(not (h.get("status")=="ok" and h.get("engine")=="sash"))' 2>/dev/null
+}
+if [[ ${1:-} == start ]]; then
+    exec 9>/workspace/.sash-start.lock
+    flock -w 620 9
+    if healthy; then echo 'SASH already ready'; exit 0; fi
+fi
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 nvcc --version | grep 'release 13\.0,'
 nvidia-smi --query-gpu=name --format=csv,noheader | grep -q 'RTX 4090'
@@ -43,11 +52,11 @@ elif [[ ${1:-} == start ]]; then
     cd Lumine2/server
     [[ $(git rev-parse HEAD) == "$pin" ]]
     [[ -s "$MODEL_PATH/config.json" ]]
-    nohup .venv/bin/python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 </dev/null >>/workspace/logs/sash.log 2>&1 &
+    nohup .venv/bin/python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 9>&- </dev/null >>/workspace/logs/sash.log 2>&1 &
     pid=$!
     for _ in {1..120}; do
         kill -0 "$pid" || exit 1
-        if curl -fsS --max-time 3 http://127.0.0.1:8000/health >/dev/null 2>&1; then echo Ready;exit 0;fi
+        if healthy; then echo Ready;exit 0;fi
         sleep 5
     done
     echo "Startup timeout. Inspect /workspace/logs/sash.log" >&2

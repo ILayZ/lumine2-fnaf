@@ -4,9 +4,11 @@ Only the preflight can run on push, and only on changes to its own file on main.
 
 ## Infrastructure
 
+Before enabling paid actions, configure **Settings → Environments → pod-control** with required reviewers and main-only deployment. GitHub does not add reviewers just because the workflow names an environment. This gate precedes deploy, resume and terminate. Status and emergency stop bypass it. The environment guards this workflow, not all uses of a repository-level key. Protect the workflow files themselves.
+
 Use a restricted RUNPOD_API_KEY secret. Register a dedicated SSH public key on RunPod before deploying. Check current stock, price and the SSH key in the console. Run **RunPod manual controls** with the chosen operation and exact confirmation, e.g. `status lumine2-fnaf`. The predefined options are status, deploy, stop, resume and terminate. Dispatch deploy only if you accept charges. Recheck the console after every action, especially after failures. Never retry a timed-out create blindly.
 
-Deploy requests one Secure Cloud RTX 4090, EU-RO-1, CUDA host compatibility 13+, SSH only, 30 GB temporary disk and 80 GB persistent volume. The GPU catalog rate must be at most USD 0.89/h. This is a precheck, not an atomic price lock. The script asks RunPod to stop after 118 minutes on every deploy/resume to allow for stop latency. A failed post-check with a known Pod ID triggers a stop request. If the ID is unknown, the runner dies or any checks fail, inspect the console immediately. A stopped Pod still accrues storage charges. Terminate permanently removes the Pod and volume and requires a separate confirmation on a stopped Pod. Stop or terminate manually in RunPod if the profile or name no longer matches.
+Deploy requests one Secure Cloud RTX 4090, EU-RO-1, CUDA host compatibility 13+, SSH only, 30 GB temporary disk and 80 GB persistent volume. The GPU catalog rate must be at most USD 0.89/h. This is a precheck, not an atomic price lock. The script asks RunPod to stop after 118 minutes on every deploy/resume to allow for stop latency. When placement is still pending, the workflow retries a missing data center six times at five-second intervals. A failed post-check with a known Pod ID requests a stop unless the API indicates stop is unavailable. Resume and terminate require EXITED. If the ID is unknown, the runner dies or any checks fail, inspect the console immediately. A stopped Pod still accrues storage charges. Terminate permanently removes the Pod and volume and requires a separate confirmation on a stopped Pod. Stop or terminate manually in RunPod if the profile or name no longer matches.
 
 ## Server
 
@@ -20,7 +22,7 @@ bash /workspace/server.sh start
 curl -fsS http://127.0.0.1:8000/health
 ```
 
-On resume run start again. If the image or system dependencies changed, check the environment before reinstalling. The launcher binds to loopback. From Windows OpenSSH, use your own SSH key with the provider's direct connection details:
+On resume run start again. Startup uses flock and checks SASH health before launching. The default MAX_LEN=131072 matches the prior L4 experiment. If startup runs out of GPU memory, inspect logs and try `MAX_LEN=32768 bash /workspace/server.sh start` after the failed process exits. An already healthy instance keeps its existing settings. If the image or system dependencies changed, check the environment before reinstalling. The launcher binds to loopback. From Windows OpenSSH, use your own SSH key with the provider's direct connection details:
 
 ```powershell
 ssh -N -o ExitOnForwardFailure=yes -i "$HOME/.ssh/lumine2_runpod" -p PORT -L 127.0.0.1:8000:127.0.0.1:8000 root@IP
@@ -41,3 +43,8 @@ Run install, start, health separately. For benchmark put a non-sensitive 1024x57
 ## Offline checks
 
 Run `python -m unittest discover -s ops` with Python 3.11+ and `bash -n ops/server.sh`. Tests mock the API. No live credentials are required.
+
+
+## Pinned benchmark contract
+
+At [Lumine2 5c02a77](https://github.com/LumineResearch/Lumine2/blob/5c02a7786ae020e8b7accbd8303d0adf32a446bd/server/docs/API.md), SASH [parses action_only](https://github.com/LumineResearch/Lumine2/blob/5c02a7786ae020e8b7accbd8303d0adf32a446bd/server/sash/server.py#L1980) and [registers POST /reset](https://github.com/LumineResearch/Lumine2/blob/5c02a7786ae020e8b7accbd8303d0adf32a446bd/server/sash/server.py#L2266). The reset handler returns 409 during concurrent inference. These are source checks only.
