@@ -2,10 +2,10 @@
 import base64, json, math, statistics, sys, time, urllib.request
 from pathlib import Path
 url='http://127.0.0.1:8000'
-def request(path,obj=None):
+def request(path,obj=None,*,timeout=120):
     data=None if obj is None else json.dumps(obj).encode()
     req=urllib.request.Request(url+path,data=data,headers={'Content-Type':'application/json'})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=120) as resp:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=timeout) as resp:
         return resp.read()
 def main():
     pic=Path(sys.argv[1]).read_bytes()

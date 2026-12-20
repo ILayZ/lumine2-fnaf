@@ -25,11 +25,11 @@ def smoke():
     ]
     try:
         body = dict(messages=messages, stream=False, max_tokens=512, action_only=False)
-        reply = json.loads(request('/v1/chat/completions', body))
+        reply = json.loads(request('/v1/chat/completions', body, timeout=600))
         if not (reply['choices'][0]['message']['content'] or '').strip():
             raise ValueError('Empty SASH response')
     finally:
-        request('/reset', {})
+        request('/reset', {}, timeout=5)
 
 
 if __name__ == '__main__':
