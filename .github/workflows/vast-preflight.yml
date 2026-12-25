@@ -1,0 +1,51 @@
+name: Vast CLI read-only preflight
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'ILayZ/lumine2-fnaf' && github.ref == 'refs/heads/main'
+    environment: vast-lumine2
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install pinned official Vast CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/vast-cli"
+          "$RUNNER_TEMP/vast-cli/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: 'vastai==1.15.1'
+          "$RUNNER_TEMP/vast-cli/bin/vastai" show instances --help > /dev/null
+      - name: Verify access without exposing credentials or instance records
+        shell: bash
+        env:
+          VAST_API_KEY: ${{ secrets.VAST_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "${VAST_API_KEY:-}" ]]; then
+            echo "Environment key unavailable"; exit 1
+          fi
+          d=$(mktemp -d "$RUNNER_TEMP/vast-preflight.XXXXXX")
+          trap 'rm -rf -- "$d"' EXIT
+          export HOME="$d"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          mkdir -p "$XDG_CONFIG_HOME/vastai"
+          printf '%s\n' "$VAST_API_KEY" > "$XDG_CONFIG_HOME/vastai/vast_api_key"
+          unset VAST_API_KEY
+          if ! timeout 45 "$RUNNER_TEMP/vast-cli/bin/vastai" show instances --raw > "$d/response.json" 2> "$d/error.log"; then
+            echo "Vast read-only CLI request failed (response and error withheld)"
+            exit 1
+          fi
+          python3 -I - "$d/response.json" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1]) as f:
+                  data = json.load(f)
+              rows = data.get("instances") if isinstance(data, dict) else data
+              if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                  raise ValueError()
+          except (OSError, ValueError, TypeError):
+              sys.exit("Unexpected CLI response schema (contents withheld)")
+          print("Authenticated Vast instance inventory: " + str(len(rows)) + " instance(s)")
+          PY
