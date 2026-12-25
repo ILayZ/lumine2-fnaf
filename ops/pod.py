@@ -10,6 +10,21 @@ IMAGE=REPO+os.getenv('IMAGE_DIGEST','')
 REGISTRY=os.getenv('LUMINE2_REGISTRY_AUTH_ID','')
 LEGACY='runpod/pytorch:1.0.7-cu1300-torch291-ubuntu2404-cluster'
 CAP=Decimal('0.89')
+RETEST_NAME='lumine2-fnaf-retest'
+RETEST_IMAGE=REPO+'sha256:774d3ba83895b99532d0adb4f978cc25e5c2b8d5b2dfe84829663fbbb4cb202c'
+RETEST_SCRIPT_URL=('https://raw.githubusercontent.com/ILayZ/lumine2-fnaf/'
+                   'ba40d1776e1537fd681fb0990c9c9b8ffc745978/ops/entrypoint.sh')
+RETEST_SCRIPT_SHA='cacbb5be71e00d0203e99deb0cd39e7f48f33d361a5019c2ec3087a440e44d71'
+RETEST_ENTRYPOINT=['/bin/bash','-c']
+RETEST_CMD=[
+    'set -euo pipefail; umask 077; script=$(mktemp /run/lumine2-start.XXXXXX); '
+    'curl --proto =https --max-time 30 --fail --silent --show-error '
+    f'{RETEST_SCRIPT_URL} -o "$script"; '
+    'actual=$(sha256sum "$script"); '
+    f'[[ ${{actual%% *}} == {RETEST_SCRIPT_SHA} ]]; '
+    'install -d -m 755 /workspace; '
+    'exec /usr/bin/tini -s -g -- /bin/bash "$script"'
+]
 class Guard(Exception):pass
 def require(flag,reason):
     if not flag:raise Guard(reason)
@@ -23,11 +38,11 @@ def api(path,body=None,*,timeout=45):
         data=None if body is None else json.dumps(body).encode())
     with urllib.request.build_opener(Direct).open(req,timeout=timeout) as response:
         return json.loads(response.read() or b'{}',parse_float=Decimal)
-def find(*,timeout=45,pages=20):
+def find(name=NAME,*,timeout=45,pages=20):
     path='pods'; found=[]
     for _ in range(pages):
         page=api(path,timeout=timeout)
-        found.extend(p for p in page['pods'] if p['name']==NAME)
+        found.extend(p for p in page['pods'] if p['name']==name)
         if not page['pagination']['hasNextPage']:
             require(len(found)<=1,'Ambiguous Pod name')
             return found[0] if found else None
@@ -44,19 +59,25 @@ ACTIVE = {'RUNNING', 'PROVISIONING', 'STARTING'}
 def pinned(image):
     return bool(re.fullmatch(re.escape(REPO)+r'sha256:[a-f0-9]{64}', image))
 
-def matches(p, pending=False, cleanup=False):
+def matches(p, pending=False, cleanup=False, *, name=NAME, expected_image=None):
     image=p.get('image','')
     if cleanup:
         if image!=LEGACY and not pinned(image):return False
-    elif image!=IMAGE or not pinned(image):return False
+    elif image!=(expected_image or IMAGE) or not pinned(image):return False
     placement = p.get('dataCenterId')
     if placement != DC and not (pending and placement is None and p['status'] in {'PROVISIONING','STARTING'}):
         return False
-    return p['name']==NAME and p['cloud']=='SECURE' and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['ports']==['22/tcp']
+    return p['name']==name and p['cloud']=='SECURE' and p['gpu']['id']==GPU and p['gpu']['count']==1 and p['ports']==['22/tcp']
 def path(p):
     require(re.fullmatch('[a-zA-Z0-9_-]+',p['id']),'Invalid pod identifier')
     return 'pods/'+p['id']
-def verify(route, until):
+def verified_retest_config(p):
+    mounts=p.get('mounts') or {}
+    return (p.get('entrypoint')==RETEST_ENTRYPOINT and p.get('cmd')==RETEST_CMD
+            and p.get('disk')==50 and isinstance(mounts,dict)
+            and not any(mounts.values()))
+
+def verify(route, until, *, name=NAME, expected_image=None, retest=False):
     # Retry only missing placement. Never repeat a billable request.
     actual = None
     try:
@@ -64,8 +85,10 @@ def verify(route, until):
             actual = api(route)
             require(actual['status'] in ACTIVE, 'Inactive Pod')
             require(actual.get('locked') is False, 'Pod is locked or lock state is unknown')
-            require(matches(actual, pending=True), 'Unexpected Pod profile')
+            require(matches(actual, pending=True, name=name, expected_image=expected_image), 'Unexpected Pod profile')
             require((actual.get('registry') or '') == REGISTRY, 'Unexpected registry credential binding')
+            if retest:
+                require(verified_retest_config(actual), 'Unexpected startup override or storage')
             require(0 < actual['cost'] <= CAP, 'Unexpected price')
             end = datetime.fromisoformat(actual['stopAt'].replace('Z','+00:00'))
             require(datetime.now(timezone.utc) < end <= until, 'Invalid deadline')
@@ -83,12 +106,12 @@ def verify(route, until):
             raise Guard('Stop unconfirmed. Check console immediately.') from None
         raise Guard('Verification failed. Stop requested. Check console.') from None
 
-def recover_create(attempt_id):
+def recover_create(attempt_id, *, name=NAME, expected_image=None):
     # The POST may have landed. Never repeat it or stop a pod by name alone.
     for attempt in range(3):
         try:
-            candidate = find_for_recovery()
-            if candidate and candidate.get('image') == IMAGE and (
+            candidate = find_for_recovery(name)
+            if candidate and candidate.get('image') == (expected_image or IMAGE) and (
                 candidate.get('env') or {}
             ).get('LUMINE2_CREATE_ATTEMPT') == attempt_id:
                 if candidate.get('status') == 'EXITED':
@@ -108,18 +131,51 @@ def recover_create(attempt_id):
     raise Guard('Create response lost; no safely stoppable matching Pod was confirmed. Check console immediately; do not retry.') from None
 
 
-def find_for_recovery():
+def find_for_recovery(name=NAME):
     # Bound this best-effort lookup even on accounts with long inventories.
-    return find(timeout=8, pages=3)
+    return find(name,timeout=8, pages=3)
 
+
+def registry_config():
+    require(not REGISTRY or re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', REGISTRY),
+            'Invalid LUMINE2_REGISTRY_AUTH_ID (use the credential ID, not a token)')
+    return {'registry': REGISTRY} if REGISTRY else {}
+
+
+def run_retest(confirm):
+    require(confirm=='retest '+RETEST_NAME,'Confirmation mismatch')
+    require(IMAGE==RETEST_IMAGE,'Configured digest does not match the reviewed retry image')
+    registry=registry_config()
+    old=find()
+    require(old is None or old.get('status')=='EXITED','Original pod must be stopped')
+    require(find(RETEST_NAME) is None,'Retry pod already exists; do not create another')
+    catalog()
+    until=(datetime.now(timezone.utc)+timedelta(minutes=40)).replace(microsecond=0)
+    stamp=until.isoformat().replace('+00:00','Z')
+    marker=uuid.uuid4().hex
+    try:
+        p=api('pods',dict(name=RETEST_NAME,image=RETEST_IMAGE,cloud='SECURE',dataCenterIds=[DC],
+            gpu=dict(id=GPU,count=1,minCudaVersion='13.0',minVcpuCountPerGpu=6,minRamPerGpu=32),
+            disk=50,ports=['22/tcp'],startSsh=True,startJupyter=False,stopAt=stamp,
+            entrypoint=RETEST_ENTRYPOINT,cmd=RETEST_CMD,env=dict(LUMINE2_CREATE_ATTEMPT=marker),**registry))
+        route=path(p)
+    except urllib.error.HTTPError as error:
+        if error.code not in (408,429) and error.code<500:
+            raise
+        recover_create(marker,name=RETEST_NAME,expected_image=RETEST_IMAGE)
+    except (OSError,ValueError,Guard,TypeError,KeyError):
+        recover_create(marker,name=RETEST_NAME,expected_image=RETEST_IMAGE)
+    verify(route,until,name=RETEST_NAME,expected_image=RETEST_IMAGE,retest=True)
+    print('Retry placement, disposable disk, startup override, registry binding, price and 40-minute timer verified.')
 
 def operate(op,confirm):
+    if op=='retest':
+        return run_retest(confirm)
     require(op in ['deploy','resume','status','stop','terminate'],'Unknown operation')
     require(confirm==op+' '+NAME,'Confirmation mismatch')
     if op in ('deploy','resume'):
         require(pinned(IMAGE),'Set LUMINE2_IMAGE_DIGEST to a published sha256 digest')
-        require(not REGISTRY or re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', REGISTRY),
-                'Invalid LUMINE2_REGISTRY_AUTH_ID (use the credential ID, not a token)')
+        registry=registry_config()
     p=find()
     if op=='status':
         print('Absent' if not p else 'Running' if p['status']=='RUNNING' else 'Stopped' if p['status']=='EXITED' else 'Other state')
@@ -145,7 +201,6 @@ def operate(op,confirm):
     stamp=until.isoformat().replace('+00:00','Z')
     if op=='deploy':
         attempt_id = uuid.uuid4().hex
-        registry = {'registry': REGISTRY} if REGISTRY else {}
         try:
             p=api('pods',dict(name=NAME,image=IMAGE,cloud='SECURE',dataCenterIds=[DC],
               gpu=dict(id=GPU,count=1,minCudaVersion='13.0',minVcpuCountPerGpu=6,minRamPerGpu=32),

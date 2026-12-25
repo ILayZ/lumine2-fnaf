@@ -23,4 +23,4 @@ RUN python -c 'import tomllib; print(*[d for d in tomllib.load(open("pyproject.t
 COPY ops/benchmark.py ops/probe.py /opt/
 RUN test -s sash/assets/default_prompt.txt && python -m compileall -q /opt/probe.py /opt/benchmark.py
 COPY ops/entrypoint.sh /opt/entrypoint.sh
-ENTRYPOINT ["/usr/bin/tini","-g","--","bash","/opt/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini","-s","-g","--","bash","/opt/entrypoint.sh"]
