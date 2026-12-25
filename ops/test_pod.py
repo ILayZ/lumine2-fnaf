@@ -124,6 +124,21 @@ class Guards(unittest.TestCase):
         with patch.object(pod,'REGISTRY','https://ghcr.io'), self.assertRaisesRegex(pod.Guard,'Invalid'):
             self.do('deploy')
         self.assertFalse(self.changes)
+    def test_github_token_as_registry_id_does_not_create(self):
+        for token in ('ghp_'+'a'*36,'gho_'+'a'*36,'github_pat_'+'a'*82):
+            for op in ('deploy','resume'):
+                with patch.object(pod,'REGISTRY',token),self.assertRaisesRegex(pod.Guard,'looks like a GitHub token') as caught:
+                    self.do(op)
+                self.assertNotIn(token,str(caught.exception))
+        self.assertFalse(self.changes)
+    @patch('builtins.print')
+    def test_provisioning_success_says_pull_is_unverified(self,output):
+        fake=self.fake
+        def placed(path,body=None,*,timeout=45):
+            result=fake(path,body,timeout=timeout)
+            return dict(result,status='PROVISIONING') if path=='pods/test' else result
+        with patch.object(pod,'api',placed):self.do('deploy')
+        output.assert_called_with(pod.PULL_NOTE)
     def test_wrong_reported_registry_requests_stop(self):
         fake=self.fake
         def wrong_registry(path,body=None,*,timeout=45):
@@ -195,6 +210,11 @@ class Retest(unittest.TestCase):
 
     def test_retest_rejects_bad_registry_before_create(self):
         with patch.object(pod,'REGISTRY','https://ghcr.io'), self.assertRaisesRegex(pod.Guard,'Invalid'):
+            self.launch()
+        self.assertFalse(self.helper.changes)
+
+    def test_retest_rejects_github_token_before_create(self):
+        with patch.object(pod,'REGISTRY','ghp_'+'a'*36), self.assertRaisesRegex(pod.Guard,'looks like a GitHub token'):
             self.launch()
         self.assertFalse(self.helper.changes)
 

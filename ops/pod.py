@@ -136,7 +136,11 @@ def find_for_recovery(name=NAME):
     return find(name,timeout=8, pages=3)
 
 
+PULL_NOTE='Image pull and startup are not verified; check the RunPod console and stop the Pod if the pull fails.'
+
 def registry_config():
+    require(not re.match(r'gh[a-z]_|github_pat_', REGISTRY, re.IGNORECASE),
+            'LUMINE2_REGISTRY_AUTH_ID looks like a GitHub token; use the RunPod credential ID and revoke the token')
     require(not REGISTRY or re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', REGISTRY),
             'Invalid LUMINE2_REGISTRY_AUTH_ID (use the credential ID, not a token)')
     return {'registry': REGISTRY} if REGISTRY else {}
@@ -167,6 +171,7 @@ def run_retest(confirm):
         recover_create(marker,name=RETEST_NAME,expected_image=RETEST_IMAGE)
     verify(route,until,name=RETEST_NAME,expected_image=RETEST_IMAGE,retest=True)
     print('Retry placement, disposable disk, startup override, registry binding, price and 40-minute timer verified.')
+    print(PULL_NOTE)
 
 def operate(op,confirm):
     if op=='retest':
@@ -216,7 +221,8 @@ def operate(op,confirm):
             recover_create(attempt_id)
     else:api(path(p)+'/action',dict(action='start',stopAt=stamp))
     verify(path(p),until)
-    print('Placement, reported rate and timer verified.')
+    print('Placement, registry binding, reported rate and timer verified.')
+    print(PULL_NOTE)
 if __name__=='__main__':
     try:operate(os.environ['OP'],os.environ['CONFIRM'])
     except Guard as e:sys.exit(str(e))
