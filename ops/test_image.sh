@@ -27,6 +27,12 @@ connect() {
     docker logs "$cid" >&2
     return 1
 }
+# Seed an invalid, deliberately world-readable legacy file. It must not be used.
+docker run --rm --entrypoint bash -v "$volume:/workspace" lumine:test -c '
+    install -d /workspace/.ssh-host
+    printf "legacy sentinel\n" >/workspace/.ssh-host/ssh_host_ed25519_key
+    chmod 0666 /workspace/.ssh-host/ssh_host_ed25519_key
+'
 start ssh-test
 connect accept-new /usr/sbin/sshd -T -f /run/sshd_config >"$tmp/config"
 grep -qx 'authenticationmethods publickey' "$tmp/config"
@@ -36,12 +42,23 @@ grep -qx 'allowtcpforwarding local' "$tmp/config"
 grep -qx 'permitopen 127.0.0.1:8000' "$tmp/config"
 grep -qx 'allowagentforwarding no' "$tmp/config"
 grep -qx 'x11forwarding no' "$tmp/config"
+grep -qx 'hostkey /run/lumine2-ssh-host/ssh_host_ed25519_key' "$tmp/config"
+docker exec "$cid" bash -ec '
+    test "$(stat -c %u:%a /run/lumine2-ssh-host/ssh_host_ed25519_key)" = 0:600
+    test "$(cat /workspace/.ssh-host/ssh_host_ed25519_key)" = "legacy sentinel"
+    test "$(stat -c %a /workspace/.ssh-host/ssh_host_ed25519_key)" = 666
+'
+before=$(docker exec "$cid" ssh-keygen -lf /run/lumine2-ssh-host/ssh_host_ed25519_key)
 docker rm -f "$cid" >/dev/null
 cid=
-# Recreate without a GPU. The normal worker must fail, but the same key
-# must still authenticate on a new container using the same volume.
+# Recreate without a GPU with the same model volume. Only the server
+# identity rotates. The SSH client key is unchanged and remains authorized.
 start
-connect yes 'test -s /workspace/logs/sash.log'
+mv "$tmp/hosts" "$tmp/hosts.before"
+connect accept-new 'test -s /workspace/logs/sash.log'
+after=$(docker exec "$cid" ssh-keygen -lf /run/lumine2-ssh-host/ssh_host_ed25519_key)
+test "$before" != "$after"
+if cmp -s "$tmp/hosts.before" "$tmp/hosts"; then exit 1; fi
 for _ in {1..15}; do
     if docker exec "$cid" grep -q 'SASH exited (status [1-9]' /workspace/logs/sash.log; then
         connect yes true
