@@ -7,6 +7,7 @@ GPU='NVIDIA GeForce RTX 4090'
 DC='EU-RO-1'
 REPO='ghcr.io/ilayz/lumine2-fnaf@'
 IMAGE=REPO+os.getenv('IMAGE_DIGEST','')
+REGISTRY=os.getenv('LUMINE2_REGISTRY_AUTH_ID','')
 LEGACY='runpod/pytorch:1.0.7-cu1300-torch291-ubuntu2404-cluster'
 CAP=Decimal('0.89')
 RETEST_NAME='lumine2-fnaf-retest'
@@ -85,6 +86,7 @@ def verify(route, until, *, name=NAME, expected_image=None, retest=False):
             require(actual['status'] in ACTIVE, 'Inactive Pod')
             require(actual.get('locked') is False, 'Pod is locked or lock state is unknown')
             require(matches(actual, pending=True, name=name, expected_image=expected_image), 'Unexpected Pod profile')
+            require((actual.get('registry') or '') == REGISTRY, 'Unexpected registry credential binding')
             if retest:
                 require(verified_retest_config(actual), 'Unexpected startup override or storage')
             require(0 < actual['cost'] <= CAP, 'Unexpected price')
@@ -134,9 +136,20 @@ def find_for_recovery(name=NAME):
     return find(name,timeout=8, pages=3)
 
 
+PULL_NOTE='Image pull and startup are not verified; check the RunPod console and stop the Pod if the pull fails.'
+
+def registry_config():
+    require(not re.match(r'gh[a-z]_|github_pat_', REGISTRY, re.IGNORECASE),
+            'LUMINE2_REGISTRY_AUTH_ID looks like a GitHub token; use the RunPod credential ID and revoke the token')
+    require(not REGISTRY or re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', REGISTRY),
+            'Invalid LUMINE2_REGISTRY_AUTH_ID (use the credential ID, not a token)')
+    return {'registry': REGISTRY} if REGISTRY else {}
+
+
 def run_retest(confirm):
     require(confirm=='retest '+RETEST_NAME,'Confirmation mismatch')
     require(IMAGE==RETEST_IMAGE,'Configured digest does not match the reviewed retry image')
+    registry=registry_config()
     old=find()
     require(old is None or old.get('status')=='EXITED','Original pod must be stopped')
     require(find(RETEST_NAME) is None,'Retry pod already exists; do not create another')
@@ -148,7 +161,7 @@ def run_retest(confirm):
         p=api('pods',dict(name=RETEST_NAME,image=RETEST_IMAGE,cloud='SECURE',dataCenterIds=[DC],
             gpu=dict(id=GPU,count=1,minCudaVersion='13.0',minVcpuCountPerGpu=6,minRamPerGpu=32),
             disk=50,ports=['22/tcp'],startSsh=True,startJupyter=False,stopAt=stamp,
-            entrypoint=RETEST_ENTRYPOINT,cmd=RETEST_CMD,env=dict(LUMINE2_CREATE_ATTEMPT=marker)))
+            entrypoint=RETEST_ENTRYPOINT,cmd=RETEST_CMD,env=dict(LUMINE2_CREATE_ATTEMPT=marker),**registry))
         route=path(p)
     except urllib.error.HTTPError as error:
         if error.code not in (408,429) and error.code<500:
@@ -157,7 +170,8 @@ def run_retest(confirm):
     except (OSError,ValueError,Guard,TypeError,KeyError):
         recover_create(marker,name=RETEST_NAME,expected_image=RETEST_IMAGE)
     verify(route,until,name=RETEST_NAME,expected_image=RETEST_IMAGE,retest=True)
-    print('Retry placement, disposable disk, startup override, price and 40-minute timer verified.')
+    print('Retry placement, disposable disk, startup override, registry binding, price and 40-minute timer verified.')
+    print(PULL_NOTE)
 
 def operate(op,confirm):
     if op=='retest':
@@ -166,6 +180,7 @@ def operate(op,confirm):
     require(confirm==op+' '+NAME,'Confirmation mismatch')
     if op in ('deploy','resume'):
         require(pinned(IMAGE),'Set LUMINE2_IMAGE_DIGEST to a published sha256 digest')
+        registry=registry_config()
     p=find()
     if op=='status':
         print('Absent' if not p else 'Running' if p['status']=='RUNNING' else 'Stopped' if p['status']=='EXITED' else 'Other state')
@@ -179,7 +194,9 @@ def operate(op,confirm):
         action='start' if op=='resume' else op
         require(action in p['actions'], 'Transition unavailable in current Pod state')
     if op in ['terminate','resume']:require(p['status']=='EXITED','Requires a stopped Pod')
-    if op=='resume': require(p.get('locked') is False,'Pod is locked or lock state is unknown')
+    if op=='resume':
+        require(p.get('locked') is False,'Pod is locked or lock state is unknown')
+        require((p.get('registry') or '') == REGISTRY, 'Registry credential binding differs; check console')
     if op in ['stop','terminate']:
         api(path(p)+'/action',{'action':op})
         print('Request accepted. Verify state in console.')
@@ -194,7 +211,7 @@ def operate(op,confirm):
               gpu=dict(id=GPU,count=1,minCudaVersion='13.0',minVcpuCountPerGpu=6,minRamPerGpu=32),
               disk=30,mounts=dict(persistent=dict(size=80,path='/workspace')),
               env=dict(LUMINE2_CREATE_ATTEMPT=attempt_id),
-              ports=['22/tcp'],startSsh=True,startJupyter=False,stopAt=stamp))
+              ports=['22/tcp'],startSsh=True,startJupyter=False,stopAt=stamp,**registry))
             path(p)
         except urllib.error.HTTPError as error:
             if error.code not in (408, 429) and error.code < 500:
@@ -204,7 +221,8 @@ def operate(op,confirm):
             recover_create(attempt_id)
     else:api(path(p)+'/action',dict(action='start',stopAt=stamp))
     verify(path(p),until)
-    print('Placement, reported rate and timer verified.')
+    print('Placement, registry binding, reported rate and timer verified.')
+    print(PULL_NOTE)
 if __name__=='__main__':
     try:operate(os.environ['OP'],os.environ['CONFIRM'])
     except Guard as e:sys.exit(str(e))

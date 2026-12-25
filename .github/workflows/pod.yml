@@ -26,6 +26,7 @@ jobs:
           persist-credentials: false
       - name: Run selected operation
         env:
+          LUMINE2_REGISTRY_AUTH_ID: ${{ secrets.LUMINE2_REGISTRY_AUTH_ID }}
           IMAGE_DIGEST: ${{ vars.LUMINE2_IMAGE_DIGEST }}
           OP: ${{ inputs.operation }}
           CONFIRM: ${{ inputs.confirmation }}

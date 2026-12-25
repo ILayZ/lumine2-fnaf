@@ -7,6 +7,9 @@ class Guards(unittest.TestCase):
         image=patch.object(pod,'IMAGE',pod.REPO+'sha256:'+'1'*64)
         image.start()
         self.addCleanup(image.stop)
+        registry=patch.object(pod,'REGISTRY','')
+        registry.start()
+        self.addCleanup(registry.stop)
         self.item=None
         self.rate=.89
         self.lose_timer=False
@@ -107,6 +110,44 @@ class Guards(unittest.TestCase):
         self.locked_create=True
         with self.assertRaisesRegex(pod.Guard,'stop unavailable'):self.do('deploy')
         self.assertEqual(len(self.changes),1)
+    def test_private_registry_binding_and_cleanup(self):
+        with patch.object(pod,'REGISTRY','test_registry'):
+            self.do('deploy')
+        self.assertEqual(self.changes[0]['registry'],'test_registry')
+        self.do('stop')
+        with self.assertRaisesRegex(pod.Guard,'binding differs'):self.do('resume')
+        with patch.object(pod,'REGISTRY','test_registry'):
+            self.do('resume')
+        self.do('stop')
+        self.do('terminate')
+    def test_bad_registry_id_does_not_create(self):
+        with patch.object(pod,'REGISTRY','https://ghcr.io'), self.assertRaisesRegex(pod.Guard,'Invalid'):
+            self.do('deploy')
+        self.assertFalse(self.changes)
+    def test_github_token_as_registry_id_does_not_create(self):
+        for token in ('ghp_'+'a'*36,'gho_'+'a'*36,'github_pat_'+'a'*82):
+            for op in ('deploy','resume'):
+                with patch.object(pod,'REGISTRY',token),self.assertRaisesRegex(pod.Guard,'looks like a GitHub token') as caught:
+                    self.do(op)
+                self.assertNotIn(token,str(caught.exception))
+        self.assertFalse(self.changes)
+    @patch('builtins.print')
+    def test_provisioning_success_says_pull_is_unverified(self,output):
+        fake=self.fake
+        def placed(path,body=None,*,timeout=45):
+            result=fake(path,body,timeout=timeout)
+            return dict(result,status='PROVISIONING') if path=='pods/test' else result
+        with patch.object(pod,'api',placed):self.do('deploy')
+        output.assert_called_with(pod.PULL_NOTE)
+    def test_wrong_reported_registry_requests_stop(self):
+        fake=self.fake
+        def wrong_registry(path,body=None,*,timeout=45):
+            result=fake(path,body,timeout=timeout)
+            if path=='pods/test':return dict(result,registry='unexpected')
+            return result
+        with patch.object(pod,'REGISTRY','test_registry'), patch.object(pod,'api',wrong_registry):
+            with self.assertRaisesRegex(pod.Guard,'Stop requested'):self.do('deploy')
+        self.assertEqual(self.item['status'],'EXITED')
     def test_lifecycle(self):
         self.do('status')
         self.assertFalse(self.changes)
@@ -159,6 +200,35 @@ class Retest(unittest.TestCase):
         minutes=(end-pod.datetime.now(pod.timezone.utc)).total_seconds()/60
         self.assertGreater(minutes,39)
         self.assertLessEqual(minutes,40)
+
+    def test_retest_private_registry_binding(self):
+        with patch.object(pod,'REGISTRY','reg_private'):
+            self.launch()
+        spec,=self.helper.changes
+        self.assertEqual(spec['registry'],'reg_private')
+        self.assertEqual(self.helper.item['status'],'RUNNING')
+
+    def test_retest_rejects_bad_registry_before_create(self):
+        with patch.object(pod,'REGISTRY','https://ghcr.io'), self.assertRaisesRegex(pod.Guard,'Invalid'):
+            self.launch()
+        self.assertFalse(self.helper.changes)
+
+    def test_retest_rejects_github_token_before_create(self):
+        with patch.object(pod,'REGISTRY','ghp_'+'a'*36), self.assertRaisesRegex(pod.Guard,'looks like a GitHub token'):
+            self.launch()
+        self.assertFalse(self.helper.changes)
+
+    def test_retest_missing_registry_echo_stops_only_retry(self):
+        original=pod.api
+        def no_echo(path,body=None,*,timeout=45):
+            result=original(path,body,timeout=timeout)
+            if path=='pods/test':return dict(result,registry=None)
+            return result
+        with patch.object(pod,'REGISTRY','reg_private'), patch.object(pod,'api',no_echo):
+            with self.assertRaisesRegex(pod.Guard,'Stop requested'):self.launch()
+        self.assertEqual(self.helper.changes[-1],{'action':'stop'})
+        self.assertEqual(self.helper.item['status'],'EXITED')
+        self.assertEqual(self.old,dict(name=pod.NAME,status='EXITED'))
 
     def test_running_original_blocks_creation(self):
         self.old['status']='RUNNING'
