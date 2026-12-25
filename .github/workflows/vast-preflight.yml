@@ -15,7 +15,9 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/vast-cli"
           "$RUNNER_TEMP/vast-cli/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: 'vastai==1.15.1'
-          "$RUNNER_TEMP/vast-cli/bin/vastai" show instances --help > /dev/null
+          probe=$(mktemp -d "$RUNNER_TEMP/vast-help.XXXXXX")
+          trap 'rm -rf -- "$probe"' EXIT
+          HOME="$probe" XDG_CONFIG_HOME="$probe/config" XDG_CACHE_HOME="$probe/cache" XDG_DATA_HOME="$probe/data" "$RUNNER_TEMP/vast-cli/bin/vastai" show instances --help > /dev/null
       - name: Verify access without exposing credentials or instance records
         shell: bash
         env:
@@ -30,6 +32,8 @@ jobs:
           trap 'rm -rf -- "$d"' EXIT
           export HOME="$d"
           export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_CACHE_HOME="$HOME/.cache"
+          export XDG_DATA_HOME="$HOME/.local/share"
           mkdir -p "$XDG_CONFIG_HOME/vastai"
           printf '%s\n' "$VAST_API_KEY" > "$XDG_CONFIG_HOME/vastai/vast_api_key"
           unset VAST_API_KEY
