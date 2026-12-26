@@ -16,10 +16,11 @@ class Telemetry(unittest.TestCase):
             "[20:01:03] {'event': 'clear_action_frames', 'source': 'reasoning_new_thought', 'actions_cleared': 20}",
             "[20:01:04] {'event': 'reset', 'source': 'api'}",
             "[20:01:05] {'event': 'overflow', 'recoverable': False, 'kv_fill': 0,",
+            "[20:01:06] {[]: 1}",
         ]
         summary, ids = summarize_server(rows)
         self.assertEqual(summary['truncated_request_events'], 1)
-        self.assertEqual(summary['malformed_structured_lines'], 1)
+        self.assertEqual(summary['malformed_structured_lines'], 2)
         self.assertEqual(summary['chat_http_statuses'], {'200': 1})
         self.assertEqual(summary['overflow_recoverability'], {'recoverable': 1})
         self.assertEqual(summary['metrics']['over_limit_tokens']['max'], 282)
@@ -60,3 +61,5 @@ class Telemetry(unittest.TestCase):
     def test_missing_nonfinite_negative_and_boolean_are_not_samples(self):
         self.assertEqual(distribution([None, True, float('inf'), -1]), {'n': 0})
         self.assertEqual(distribution([0, 10, 20])['p95'], 20)
+        self.assertEqual(distribution([1e308, 1e308])['p50'], 1e308)
+        self.assertEqual(distribution([10**1000]), {'n': 0})

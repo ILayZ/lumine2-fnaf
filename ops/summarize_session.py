@@ -10,7 +10,6 @@ import json
 import math
 from pathlib import Path
 import re
-import statistics
 
 # The pinned server emits Python dict reprs after HH:MM:SS and structured JSONL
 # in --log-file. Only recognize an explicitly anchored prefix when a provider
@@ -44,8 +43,11 @@ def distribution(values):
     values = sorted(v for v in values if nonnegative(v))
     if not values:
         return {"n": 0}
-    return {"n": len(values), "min": round(values[0], 3),
-            "p50": round(statistics.median(values), 3),
+    n = len(values)
+    # Half first avoids overflow when both finite middle values are large.
+    midpoint = values[n//2] if n % 2 else values[n//2-1] / 2 + values[n//2] / 2
+    return {"n": n, "min": round(values[0], 3),
+            "p50": round(midpoint, 3),
             "p95": round(values[math.ceil(.95 * len(values))-1], 3), "max": round(values[-1], 3)}
 
 
@@ -67,7 +69,7 @@ def parse_server_line(line):
             record = json.loads(line)
         else:
             return None, False, False, None
-    except (ValueError, SyntaxError, RecursionError):
+    except (ValueError, TypeError, SyntaxError, OverflowError, RecursionError):
         # In a partial provider export the event/request identity survives,
         # but not a complete record. Do not recover fields from nested text.
         prefix = REQUEST_PREFIX.match(prefixed.group(1)) if prefixed else None
