@@ -67,7 +67,11 @@ if [[ ${1:-} == ssh-test ]]; then wait "$ssh_pid"; exit; fi
     cd /opt/Lumine2/server
     python -m sash.check_install --smoke
     hf download "$model_repo" --revision "$model_revision" --local-dir "$MODEL_PATH"
-    python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 &
+    session_log=$(mktemp --suffix=.jsonl "/workspace/logs/sash-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+    chmod 600 "$session_log"
+    [[ $(stat -c '%u:%a' -- "$session_log") == "$(id -u):600" ]]
+    printf 'Private structured SASH log: %s\n' "$session_log"
+    python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 --log-file "$session_log" &
     pid=$!
     for _ in {1..180}; do
         kill -0 "$pid"
