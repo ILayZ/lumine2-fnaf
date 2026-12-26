@@ -1,0 +1,27 @@
+name: Windows launcher checks
+on:
+  pull_request:
+    paths:
+      - 'client/**'
+      - '.github/workflows/client-check.yml'
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pinned client compatibility without capture or inference
+        shell: pwsh
+        run: |
+          $pin = '5c02a7786ae020e8b7accbd8303d0adf32a446bd'
+          git init upstream
+          git -C upstream fetch --depth=1 https://github.com/LumineResearch/Lumine2.git $pin
+          git -C upstream checkout --detach FETCH_HEAD
+          if ((git -C upstream rev-parse HEAD) -ne $pin) { throw 'Wrong upstream revision' }
+          python -m pip install requests==2.34.2 orjson==3.13.0
+          $env:PYTHONPATH = Join-Path $PWD 'upstream/client'
+          python -B -m unittest discover -s client/live_fnaf -v
