@@ -91,7 +91,7 @@ main() {
     # session. The lock covers our own concurrent on-start invocations.
     install -d -m 700 /run/lumine2-vast
     if ! lock_instance /run/lumine2-vast/sash.lock; then
-        echo 'A Vast on-start is already active; refusing to run a second SASH.' >&2
+        echo 'Cannot acquire the Vast startup lock; refusing to run a second SASH.' >&2
         return 1
     fi
     if ! port_free 8000; then
@@ -100,7 +100,7 @@ main() {
     fi
     # Check the directory and both log targets before writing any server data.
     local session_log
-    session_log=$(new_session_log /workspace/logs)
+    session_log=$(new_session_log /workspace/logs) || { echo "Cannot create private SASH structured log." >&2; return 1; }
     local console_log=/workspace/logs/sash.log
     [[ ! -L "$console_log" && ( ! -e "$console_log" || -f "$console_log" ) ]]
     if [[ -e "$console_log" ]]; then
@@ -132,7 +132,8 @@ main() {
     local deadline=$((SECONDS + 900))
     while ((SECONDS < deadline)); do
         kill -0 "$sash_pid"
-        if sash_idle 2>/dev/null; then
+        if sash_idle 2>/dev/null && ((SECONDS < deadline)); then
+            # The smoke has its own separate bound after idle health.
             timeout --kill-after=5 620 python /opt/probe.py --smoke
             printf 'SASH ready: loopback health, synthetic inference, and reset passed\n'
             local exit_code=0
@@ -142,7 +143,7 @@ main() {
         fi
         sleep 5
     done
-    echo 'SASH startup timed out; inspect logs and stop billed instance in the console.' >&2
+    echo 'SASH idle health wait timed out; inspect logs and stop billed instance in the console.' >&2
     return 1
 }
 
