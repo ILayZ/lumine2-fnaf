@@ -55,7 +55,20 @@ if [[ ${1:-} == ssh-test ]]; then wait "$ssh_pid"; exit; fi
     trap on_exit EXIT
     cd /workspace
     mkdir -p models logs cache
-    exec >>logs/sash.log 2>&1
+    # Keep both the legacy console log and the full structured log private.
+    # Reject symlinks or unsuitable mounted-storage ownership before opening.
+    [[ -d logs && ! -L logs && $(stat -c %u -- logs) == "$(id -u)" ]] || { echo 'Unsafe SASH log directory' >&2; exit 1; }
+    chmod 700 -- logs
+    [[ $(stat -c %a -- logs) == 700 ]] || { echo 'SASH log directory cannot be made private' >&2; exit 1; }
+    console_log=logs/sash.log
+    [[ ! -L "$console_log" && ( ! -e "$console_log" || -f "$console_log" ) ]] || { echo 'Unsafe SASH console log' >&2; exit 1; }
+    if [[ -e "$console_log" ]]; then
+        [[ $(stat -c '%u:%h' -- "$console_log") == "$(id -u):1" ]] || { echo 'Unsafe SASH console ownership or link count' >&2; exit 1; }
+    fi
+    touch -- "$console_log"
+    chmod 600 -- "$console_log"
+    [[ $(stat -c '%u:%a:%h' -- "$console_log") == "$(id -u):600:1" ]]
+    exec >>"$console_log" 2>&1
     model_repo=LumineResearch/Lumine2-EN
     model_revision=6bad6ea536dd9464fdc27b0953f494fe3b519bbb
     export MODEL_PATH="/workspace/models/Lumine2-EN/$model_revision" HF_HOME=/workspace/cache/hf
@@ -67,7 +80,11 @@ if [[ ${1:-} == ssh-test ]]; then wait "$ssh_pid"; exit; fi
     cd /opt/Lumine2/server
     python -m sash.check_install --smoke
     hf download "$model_repo" --revision "$model_revision" --local-dir "$MODEL_PATH"
-    python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 &
+    session_log=$(mktemp --suffix=.jsonl "/workspace/logs/sash-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+    chmod 600 "$session_log"
+    [[ $(stat -c '%u:%a' -- "$session_log") == "$(id -u):600" ]]
+    printf 'Private structured SASH log: %s\n' "$session_log"
+    python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600 --log-file "$session_log" &
     pid=$!
     for _ in {1..180}; do
         kill -0 "$pid"

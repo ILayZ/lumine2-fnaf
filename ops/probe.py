@@ -9,7 +9,8 @@ from base64 import b64encode
 
 def ready():
     health = json.loads(request('/health'))
-    return health.get('status') == 'ok' and health.get('engine') == 'sash'
+    return (isinstance(health, dict) and health.get('status') == 'ok'
+            and health.get('engine') == 'sash' and health.get('busy') is False)
 
 
 def smoke():

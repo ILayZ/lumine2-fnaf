@@ -59,13 +59,44 @@ connect accept-new 'test -s /workspace/logs/sash.log'
 after=$(docker exec "$cid" ssh-keygen -lf /run/lumine2-ssh-host/ssh_host_ed25519_key)
 test "$before" != "$after"
 if cmp -s "$tmp/hosts.before" "$tmp/hosts"; then exit 1; fi
+failed_without_gpu=false
 for _ in {1..15}; do
     if docker exec "$cid" grep -q 'SASH exited (status [1-9]' /workspace/logs/sash.log; then
         connect yes true
+        docker exec "$cid" bash -ec '
+            test "$(stat -c %u:%a /workspace/logs)" = 0:700
+            test "$(stat -c %u:%a:%h /workspace/logs/sash.log)" = 0:600:1
+        '
+        failed_without_gpu=true
+        break
+    fi
+    sleep 1
+done
+if [[ $failed_without_gpu != true ]]; then
+    docker logs "$cid"
+    docker exec "$cid" tail -n 40 /workspace/logs/sash.log || true
+    exit 1
+fi
+# A reused volume can contain attacker-controlled symlinks. Refuse the
+# unsafe log path without writing to its target; keep SSH for diagnostics.
+previous_log=$(docker exec "$cid" sha256sum /workspace/logs/sash.log | cut -d' ' -f1)
+docker rm -f "$cid" >/dev/null
+cid=
+docker run --rm --entrypoint bash -v "$volume:/workspace" lumine:test -c '
+    mv /workspace/logs /workspace/logs.saved
+    ln -s /workspace/logs.saved /workspace/logs
+'
+rm -f "$tmp/hosts"
+start
+connect accept-new 'test -L /workspace/logs'
+for _ in {1..15}; do
+    if docker logs "$cid" 2>&1 | grep -q 'Unsafe SASH log directory'; then
+        connect yes true
+        current_log=$(docker exec "$cid" sha256sum /workspace/logs.saved/sash.log | cut -d' ' -f1)
+        test "$previous_log" = "$current_log"
         exit 0
     fi
     sleep 1
 done
 docker logs "$cid"
-docker exec "$cid" tail -n 40 /workspace/logs/sash.log || true
 exit 1
