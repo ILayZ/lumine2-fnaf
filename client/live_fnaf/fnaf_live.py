@@ -119,17 +119,22 @@ class SessionJournal:
         self.root = root
         self.root.mkdir(parents=True, exist_ok=False)
         self.arm = 0
+        self.lock = threading.RLock()
 
     def event(self, event):
-        row = dict(timestamp=datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
-                   arm=self.arm, event=event)
-        with (self.root / 'events.jsonl').open('a', encoding='utf-8') as out:
-            out.write(json.dumps(row) + '\n')
+        # Failure events can come from the worker while pause/stop comes from
+        # the hotkey loop. Serialize append and arm identity.
+        with self.lock:
+            row = dict(timestamp=datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
+                       arm=self.arm, event=event)
+            with (self.root / 'events.jsonl').open('a', encoding='utf-8') as out:
+                out.write(json.dumps(row) + '\n')
 
     def new_arm(self):
-        self.arm += 1
-        self.event('arm_requested')
-        return self.root / f'arm-{self.arm:03d}.jsonl'
+        with self.lock:
+            self.arm += 1
+            self.event('arm_requested')
+            return self.root / f'arm-{self.arm:03d}.jsonl'
 
 
 class Gate:

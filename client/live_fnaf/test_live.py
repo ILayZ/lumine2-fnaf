@@ -155,6 +155,22 @@ class Live(unittest.TestCase):
             self.assertEqual([r['arm'] for r in records], [1, 2])
             self.assertEqual({r['event'] for r in records}, {'arm_requested'})
 
+    def test_journal_concurrent_appends(self):
+        import json
+        with tempfile.TemporaryDirectory() as temp:
+            journal = SessionJournal(Path(temp) / 'run')
+            journal.new_arm()
+            workers = [threading.Thread(target=lambda: [journal.event('probe') for _ in range(10)])
+                       for _ in range(4)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+            rows = [json.loads(row) for row in (journal.root / 'events.jsonl').read_text().splitlines()]
+            self.assertEqual(len(rows), 41)
+            self.assertTrue(all(row['arm'] == 1 for row in rows))
+
     def test_cli(self):
         from lumine2_client import cli
         old = cli.GAME_ROOT
@@ -170,10 +186,12 @@ class Live(unittest.TestCase):
             self.assertIn('127.0.0.1:18000',a.model_api_url)
             self.assertFalse(a.no_crop_window)
             self.assertEqual(a.frame_size,'1024x576')
+            self.assertEqual(a.execution_data_path, log_path)
         env = SimpleNamespace(GeneralGameEnv=object, inputs=self.backend)
+        log_path = Path("execution_data/fnaf-test/arm-001.jsonl")
         with patch("fnaf_live.wait_for_idle") as idle:
             play(cli, SimpleNamespace(main=check),env,cli.StopController(),self.g,
-                 SimpleNamespace(task=TASK,monitor=1),123)
+                 SimpleNamespace(task=TASK,monitor=1),123,log_path)
             idle.assert_called_once_with(self.g)
         self.assertIs(env.inputs,self.backend)
 
